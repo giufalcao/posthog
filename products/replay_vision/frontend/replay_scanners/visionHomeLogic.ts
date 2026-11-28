@@ -17,7 +17,7 @@ import type { RecordingsBlock } from '../logics/replayRecordingsLogic'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { visionScannersListLogic } from '../logics/visionScannersListLogic'
 import { quotaBannerState } from '../utils/quotaProjection'
-import { DEFAULT_FEED_DATE_FROM } from './highlightFeedLogic'
+import { DEFAULT_FEED_DATE_FROM, highlightFeedLogic } from './highlightFeedLogic'
 import { ReplayScannerTab } from './replayScannerSceneLogic'
 import { STATUS_POLL_MS, type ScannerStatus, scannerStatus } from './scannerStatus'
 import { type ReplayScanner, scannersFromApi } from './types'
@@ -284,6 +284,15 @@ export const visionHomeLogic = kea<visionHomeLogicType>([
     }),
 
     listeners(({ values, actions }) => ({
+        // The default all-highlights feed already counts the same window, so its response saves a second query.
+        // A filtered feed's counts cover only its filters, so the menu asks for its own once.
+        [highlightFeedLogic({}).actionTypes.allFeedCountsLoaded]: ({ isDefault, total, byScanner }) => {
+            if (isDefault) {
+                actions.loadHighlightCountsSuccess({ total, byScanner })
+            } else if (!values.highlightCounts && !values.highlightCountsLoading) {
+                actions.loadHighlightCounts()
+            }
+        },
         openBlockView: ({ view }) => {
             const newest = values.homeScanners[values.homeScanners.length - 1]
             actions.setView(view === 'usage' ? 'usage' : (newest?.id ?? 'all'))
@@ -331,7 +340,10 @@ export const visionHomeLogic = kea<visionHomeLogicType>([
     })),
 
     afterMount(({ actions, cache }) => {
-        actions.loadHighlightCounts()
+        // The all-highlights view's own feed supplies the counts when it loads with default settings.
+        if (homeViewFromSearchParams(router.values.searchParams) !== 'all') {
+            actions.loadHighlightCounts()
+        }
         // Shallow product intent: reading the home for a while is interest, and it's the only signal the
         // people who never create a scanner ever produce. Gated on dwell, because a bounce would otherwise
         // start the team's 30-day activation clock. A disposable, so the clock pauses while the tab is hidden.

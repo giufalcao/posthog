@@ -9,6 +9,7 @@ import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-genera
 import { initKeaTests } from '~/test/init'
 
 import { visionScannersListLogic } from '../logics/visionScannersListLogic'
+import { highlightFeedLogic } from './highlightFeedLogic'
 import { STATUS_POLL_MS } from './scannerStatus'
 import { REPLAY_VISION_INTENT_DWELL_MS, visionHomeLogic } from './visionHomeLogic'
 
@@ -41,6 +42,42 @@ describe('visionHomeLogic', () => {
 
     afterEach(() => {
         logic.unmount()
+    })
+
+    it('takes the menu counts from the default feed and keeps them when the feed is filtered', async () => {
+        let feedRequests = 0
+        useMocks({
+            get: {
+                '/api/projects/:team/vision/scanners/highlight_feed/': () => {
+                    feedRequests += 1
+                    // The filtered request counts fewer, which the menu must not show.
+                    const highlights = feedRequests === 1 ? 3 : 1
+                    return [
+                        200,
+                        {
+                            results: [],
+                            highlight_count: highlights,
+                            highlight_counts_by_scanner: { 'scanner-a': highlights },
+                        },
+                    ]
+                },
+            },
+        })
+        router.actions.push(urls.replayVision())
+        logic.mount()
+        const feed = highlightFeedLogic({})
+        feed.mount()
+        await expectLogic(feed).toDispatchActions(['loadFeedSuccess'])
+        await expectLogic(logic).toFinishAllListeners()
+        expect(feedRequests).toBe(1)
+        expect(logic.values.highlightCounts).toEqual({ total: 3, byScanner: { 'scanner-a': 3 } })
+
+        feed.actions.setCategories(['struggle'])
+        await expectLogic(feed).toDispatchActions(['loadFeedSuccess'])
+        await expectLogic(logic).toFinishAllListeners()
+        expect(feedRequests).toBe(2)
+        expect(logic.values.highlightCounts).toEqual({ total: 3, byScanner: { 'scanner-a': 3 } })
+        feed.unmount()
     })
 
     it.each([
