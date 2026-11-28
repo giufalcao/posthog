@@ -5073,6 +5073,18 @@ class TestScannerSpend(_VisionAPITestCase):
         # Replay is off for the test team, which outranks every scanner's own status.
         self.assertEqual({row["status"] for row in by_name.values()}, {"replay_off"})
 
+        # A member who can't read recordings learns nothing about the project's replay setting from a scanner.
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        recordings_denied = AccessControl.objects.create(
+            team=self.team, resource="session_recording", resource_id=None, access_level="none"
+        )
+        denied = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
+        self.assertNotIn("replay_off", {row["status"] for row in denied.values()})
+        recordings_denied.delete()
+
         self.team.session_recording_opt_in = True
         self.team.save()
         with patch("products.replay_vision.backend.api.scanners.has_recent_recordings", return_value=True):

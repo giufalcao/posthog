@@ -1047,8 +1047,12 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     last_swept_at=scanner.last_swept_at,
                     throttle_factor=self.get_sweep_throttle_factor(scanner),
                     updated_at=scanner.updated_at,
-                    replay_off=self.context["get_team"]().session_recording_opt_in is False,
-                    has_recent_recordings=self._team_has_recent_recordings() if can_scan else None,
+                    # Both describe the project's recordings, so a viewer who can't read recordings learns neither.
+                    replay_off=self._can_read_recordings()
+                    and self.context["get_team"]().session_recording_opt_in is False,
+                    has_recent_recordings=self._team_has_recent_recordings()
+                    if can_scan and self._can_read_recordings()
+                    else None,
                     quota_exhausted=self._org_quota_state().exhausted if can_scan else False,
                     observed_current_version=presence.since_current_version if presence else None,
                     ever_observed=presence.ever if presence else None,
@@ -1056,6 +1060,14 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 datetime.now(UTC),
             )
         return statuses[scanner.id]
+
+    def _can_read_recordings(self) -> bool:
+        if "_can_read_recordings" not in self.context:
+            access = self.user_access_control
+            self.context["_can_read_recordings"] = access is None or access.check_access_level_for_resource(
+                "session_recording", required_level="viewer"
+            )
+        return self.context["_can_read_recordings"]
 
     def _team_has_recent_recordings(self) -> bool | None:
         if "_team_has_recent_recordings" not in self.context:
