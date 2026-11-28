@@ -29,7 +29,7 @@ import { ScannerStatusNote } from './components/ScannerStatusNote'
 import { replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab, replayScannerSceneLogic } from './replayScannerSceneLogic'
 import { scannerEditUrl } from './scannerEditorSceneLogic'
-import { scannerStatus } from './scannerStatus'
+import { scannerStatus, statusEndsOnItsOwn } from './scannerStatus'
 import { scannerStatusDetail } from './scannerStatusDetail'
 import type { ReplayScanner } from './types'
 
@@ -76,12 +76,11 @@ export function ReplayScannerSceneComponent(): JSX.Element {
 
     const quotaState = quotaBannerState(quota)
     const status = scanner ? scannerStatus(scanner) : null
-    // Starting and delayed end when a sweep tick finishes, which the page only sees by refetching the scanner.
-    const waitingOnSweep = status?.kind === 'starting' || status?.kind === 'delayed'
+    const pollStatus = statusEndsOnItsOwn(status ?? undefined)
     useEffect(() => {
-        setStatusPolling(waitingOnSweep)
+        setStatusPolling(pollStatus)
         return () => setStatusPolling(false)
-    }, [waitingOnSweep, setStatusPolling])
+    }, [pollStatus, setStatusPolling])
 
     if (scannerLoading || !scanner || !status) {
         return (

@@ -5,6 +5,7 @@ from django.core.cache import cache
 import structlog
 
 from posthog.hogql import ast
+from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
@@ -20,6 +21,8 @@ RECENT_RECORDINGS_DAYS = 30
 _HAS_RECORDINGS_TTL_S = 6 * 3600
 # Short, so a team that just turned on replay sees its scanners start within minutes.
 _NO_RECORDINGS_TTL_S = 5 * 60
+# Every scanner read waits on this check on a cache miss, so a slow ClickHouse must fail it fast instead.
+_MAX_EXECUTION_SECONDS = 3
 
 
 def _cache_key(team_id: int) -> str:
@@ -43,6 +46,7 @@ def has_recent_recordings(team: Team) -> bool | None:
             query_type="ReplayVisionHasRecentRecordingsQuery",
             # A person waits on the scanner list and page that read this.
             workload=Workload.ONLINE,
+            settings=HogQLGlobalSettings(max_execution_time=_MAX_EXECUTION_SECONDS, timeout_overflow_mode="throw"),
         )
     except Exception:
         logger.warning("replay_vision.has_recent_recordings_failed", team_id=team.id, exc_info=True)

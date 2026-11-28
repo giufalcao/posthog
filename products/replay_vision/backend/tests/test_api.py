@@ -5084,12 +5084,13 @@ class TestScannerSpend(_VisionAPITestCase):
 
     @parameterized.expand(
         [
-            ("never matched", False, "never_matched"),
-            ("matched before the last change", True, "no_matches_since_change"),
+            ("never matched", False, False, "never_matched"),
+            ("matched before the last change", True, False, "no_matches_since_change"),
+            ("an old-version backfill still running after the edit", True, True, "no_matches_since_change"),
         ]
     )
     def test_a_scanner_that_matched_nothing_for_a_day_reports_no_matches(
-        self, _name: str, matched_before: bool, reason: str
+        self, _name: str, matched_before: bool, old_version_after_edit: bool, reason: str
     ) -> None:
         self.team.session_recording_opt_in = True
         self.team.save()
@@ -5098,7 +5099,11 @@ class TestScannerSpend(_VisionAPITestCase):
         edited = timezone.now() - timedelta(days=2)
         if matched_before:
             self._succeeded_observation(scanner, "before-edit", created_at=edited - timedelta(hours=1))
+        if old_version_after_edit:
+            self._succeeded_observation(scanner, "old-backfill", created_at=edited + timedelta(hours=1))
         self._succeeded_observation(quiet, "after-edit", created_at=edited + timedelta(hours=1))
+        # Every observation so far snapshots version 1, so the edit to version 2 leaves the quiet scanner unmatched.
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(scanner_version=2)
         ReplayScanner.all_origins.filter(pk__in=[scanner.pk, quiet.pk]).update(
             created_at=edited - timedelta(days=1),
             updated_at=edited,

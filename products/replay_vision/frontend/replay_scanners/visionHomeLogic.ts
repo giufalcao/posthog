@@ -19,7 +19,7 @@ import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { visionScannersListLogic } from '../logics/visionScannersListLogic'
 import { DEFAULT_FEED_DATE_FROM, highlightFeedLogic } from './highlightFeedLogic'
 import { ReplayScannerTab } from './replayScannerSceneLogic'
-import { STATUS_POLL_MS, type ScannerStatus, scannerStatus } from './scannerStatus'
+import { STATUS_POLL_MS, type ScannerStatus, scannerStatus, statusEndsOnItsOwn } from './scannerStatus'
 import { type ReplayScanner, scannersFromApi } from './types'
 
 export const REPLAY_VISION_INTENT_DWELL_MS = 15000
@@ -306,9 +306,8 @@ export const visionHomeLogic = kea<visionHomeLogicType>([
     })),
 
     subscriptions(({ actions, cache }) => ({
-        // Starting and delayed end when a sweep tick finishes, which the home only sees by reloading the scanners.
         scannerStatuses: (statuses: Record<string, ScannerStatus>) => {
-            if (Object.values(statuses).some((status) => status.kind === 'starting' || status.kind === 'delayed')) {
+            if (Object.values(statuses).some(statusEndsOnItsOwn)) {
                 cache.disposables.add(() => {
                     const timer = setInterval(() => {
                         actions.loadScanners()

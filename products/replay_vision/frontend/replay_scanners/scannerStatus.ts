@@ -52,6 +52,13 @@ export function isOffByChoice(scanner: Pick<ReplayScannerApi, 'status' | 'status
 // A sweep tick runs every few minutes, so checking once a minute keeps a status close without a request storm.
 export const STATUS_POLL_MS = 60_000
 
+/** Whether a status ends without anyone editing the scanner, so the page has to poll to see it change. */
+export function statusEndsOnItsOwn(status: ScannerStatus | undefined): boolean {
+    // Starting and delayed end when a sweep tick finishes. No recordings ends when the first one arrives, which
+    // the server's cached check picks up within minutes.
+    return status?.kind === 'starting' || status?.kind === 'delayed' || status?.kind === 'no_recordings'
+}
+
 export function isOffForAReason(status: ScannerStatus | undefined): boolean {
     return status?.kind === 'off' && !!status.reason && status.reason !== 'manual'
 }

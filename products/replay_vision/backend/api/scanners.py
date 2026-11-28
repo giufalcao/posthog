@@ -17,7 +17,8 @@ from django.db.models import (
     Sum,
     Value,
 )
-from django.db.models.functions import Coalesce, NullIf
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast, Coalesce, NullIf
 from django.utils import timezone
 
 import structlog
@@ -127,6 +128,7 @@ from products.replay_vision.backend.queries.filter_errors import REDACTED_FILTER
 from products.replay_vision.backend.queries.recent_recordings import has_recent_recordings
 from products.replay_vision.backend.quota import (
     FREE_CREDITS_USED_CODE,
+    QuotaState,
     ScannerBudget,
     ScannerSpend,
     compute_scanner_budgets,
@@ -979,7 +981,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         budgets = self.context.get("_scanner_budgets")
         if budgets is None:
             budgets = compute_scanner_budgets(
-                self.context["get_team"]().organization_id, self._page_scanner_ids(scanner)
+                self.context["get_team"]().organization_id,
+                self._page_scanner_ids(scanner),
+                org_state=self._org_quota_state(),
             )
             self.context["_scanner_budgets"] = budgets
         # Indexed, not `.get(default)` like `_scanner_spend`: a missing entry means the page id list didn't
@@ -1045,7 +1049,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     updated_at=scanner.updated_at,
                     replay_off=self.context["get_team"]().session_recording_opt_in is False,
                     has_recent_recordings=self._team_has_recent_recordings() if can_scan else None,
-                    quota_exhausted=self._org_quota_exhausted() if can_scan else False,
+                    quota_exhausted=self._org_quota_state().exhausted if can_scan else False,
                     observed_current_version=presence.since_current_version if presence else None,
                     ever_observed=presence.ever if presence else None,
                 ),
@@ -1058,10 +1062,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             self.context["_team_has_recent_recordings"] = has_recent_recordings(self.context["get_team"]())
         return self.context["_team_has_recent_recordings"]
 
-    def _org_quota_exhausted(self) -> bool:
-        if "_org_quota_exhausted" not in self.context:
-            self.context["_org_quota_exhausted"] = quota_state(self.context["get_team"]().organization_id).exhausted
-        return self.context["_org_quota_exhausted"]
+    def _org_quota_state(self) -> QuotaState:
+        # One snapshot per request, shared by the budgets and the status, so a page reads the org's usage once.
+        if "_org_quota_state" not in self.context:
+            self.context["_org_quota_state"] = quota_state(self.context["get_team"]().organization_id)
+        return self.context["_org_quota_state"]
 
     def _page_observation_presence(self, scanner: ReplayScanner) -> dict[UUID, ObservationPresence]:
         """For scanners the no-matches check applies to: whether any observation exists since the current
@@ -1077,14 +1082,26 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             presence = {}
             if ids:
                 observations = ReplayObservation.objects.filter(scanner_id=OuterRef("pk"))
+                if self.user_access_control is not None:
+                    # A viewer denied an experiment must not learn from its observations whether it matched.
+                    observations = accessible_observations(
+                        cast(UserAccessControl, self.user_access_control), scanner.team_id, observations
+                    )
                 rows = (
                     ReplayScanner.all_origins.filter(team_id=scanner.team_id, id__in=ids)
                     .annotate(
                         # Null for a scanner not edited since this was recorded, which falls back to its creation,
                         # so an older scanner that ever matched never reads as matching nothing.
+                        # The version is checked too, because a backfill started before the edit keeps creating
+                        # observations from the old version's snapshot.
                         current=Exists(
-                            observations.filter(
-                                created_at__gte=Coalesce(OuterRef("version_changed_at"), OuterRef("created_at"))
+                            observations.annotate(
+                                snapshot_version=Cast(
+                                    KeyTextTransform("scanner_version", "scanner_snapshot"), IntegerField()
+                                )
+                            ).filter(
+                                created_at__gte=Coalesce(OuterRef("version_changed_at"), OuterRef("created_at")),
+                                snapshot_version=OuterRef("scanner_version"),
                             )
                         ),
                         ever=Exists(observations),
