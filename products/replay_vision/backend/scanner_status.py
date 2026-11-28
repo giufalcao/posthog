@@ -78,6 +78,12 @@ class ScannerStatusInputs:
 
 
 @frozen
+class ObservationPresence:
+    since_current_version: bool
+    ever: bool
+
+
+@frozen
 class ScannerStatusResult:
     status: ScannerStatus
     reason: ScannerStatusReason | None = None

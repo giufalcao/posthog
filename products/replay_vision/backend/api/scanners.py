@@ -181,6 +181,7 @@ from products.replay_vision.backend.scanner_query import (
     unresolved_references,
 )
 from products.replay_vision.backend.scanner_status import (
+    ObservationPresence,
     ScannerStatus,
     ScannerStatusInputs,
     ScannerStatusReason,
@@ -1024,9 +1025,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             budget = self._scanner_budget(scanner)
             # Project-wide checks are skipped for a scanner that can't scan anyway, so an off page reads nothing.
             can_scan = scanner.enabled and scanner.sampling_rate > 0
-            observed_current_version, ever_observed = self._page_observation_presence(scanner).get(
-                scanner.id, (None, None)
-            )
+            presence = self._page_observation_presence(scanner).get(scanner.id)
             statuses[scanner.id] = scanner_status(
                 ScannerStatusInputs(
                     enabled=scanner.enabled,
@@ -1047,8 +1046,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     replay_off=self.context["get_team"]().session_recording_opt_in is False,
                     has_recent_recordings=self._team_has_recent_recordings() if can_scan else None,
                     quota_exhausted=self._org_quota_exhausted() if can_scan else False,
-                    observed_current_version=observed_current_version,
-                    ever_observed=ever_observed,
+                    observed_current_version=presence.since_current_version if presence else None,
+                    ever_observed=presence.ever if presence else None,
                 ),
                 datetime.now(UTC),
             )
@@ -1064,7 +1063,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             self.context["_org_quota_exhausted"] = quota_state(self.context["get_team"]().organization_id).exhausted
         return self.context["_org_quota_exhausted"]
 
-    def _page_observation_presence(self, scanner: ReplayScanner) -> dict[UUID, tuple[bool, bool]]:
+    def _page_observation_presence(self, scanner: ReplayScanner) -> dict[UUID, ObservationPresence]:
         """For scanners the no-matches check applies to: whether any observation exists since the current
         version, and whether any exists at all. Shared across the list's children, so a page costs one query."""
         presence = self.context.get("_scanner_observation_presence")
@@ -1092,7 +1091,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     )
                     .values_list("id", "current", "ever")
                 )
-                presence = {scanner_id: (current, ever) for scanner_id, current, ever in rows}
+                presence = {
+                    scanner_id: ObservationPresence(since_current_version=current, ever=ever)
+                    for scanner_id, current, ever in rows
+                }
             self.context["_scanner_observation_presence"] = presence
         return presence
 
