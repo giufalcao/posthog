@@ -124,6 +124,7 @@ from products.replay_vision.backend.queries import (
     refresh_scanner_estimate,
 )
 from products.replay_vision.backend.queries.filter_errors import REDACTED_FILTER_ERROR, filter_error_message
+from products.replay_vision.backend.queries.recent_recordings import has_recent_recordings
 from products.replay_vision.backend.quota import (
     FREE_CREDITS_USED_CODE,
     ScannerBudget,
@@ -184,6 +185,7 @@ from products.replay_vision.backend.scanner_status import (
     ScannerStatusInputs,
     ScannerStatusReason,
     ScannerStatusResult,
+    no_matches_possible,
     scanner_status,
 )
 from products.replay_vision.backend.scanning import (
@@ -817,13 +819,14 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
     )
     status = serializers.SerializerMethodField(
         help_text=(
-            "What the scanner is doing now, worked out from its own state. `off`: turned off, see `status_reason`. "
-            "`no_sampling`: sampling is 0%, so nothing is scanned. `limit_reached`: a credit limit stopped it. "
-            "`filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it "
-            "can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. "
-            "`throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. "
-            "Project-wide causes, such as session replay being off or the organization's credits being used up, "
-            "are not reflected here."
+            "What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, "
+            "so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the "
+            "project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. "
+            "`quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters "
+            "fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: "
+            "the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day of "
+            "sweeps found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so "
+            "it is checked less often. `running`: scanning normally."
         ),
     )
     status_reason = serializers.SerializerMethodField(
@@ -835,7 +838,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "requires `take_over_as_creator`), or `experiment_deleted`; null when it was created off. For `limit_reached`: `free_credits_used` when the "
             "organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: "
             "`experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, "
-            "`filter_error`, or `no_principal`."
+            "`filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an "
+            "observation, otherwise `no_matches_since_change`."
         ),
     )
     dashboard_id = serializers.SerializerMethodField(
@@ -1018,6 +1022,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         statuses = self.context.setdefault("_scanner_statuses", {})
         if scanner.id not in statuses:
             budget = self._scanner_budget(scanner)
+            # Project-wide checks are skipped for a scanner that can't scan anyway, so an off page reads nothing.
+            can_scan = scanner.enabled and scanner.sampling_rate > 0
+            observed_current_version, ever_observed = self._page_observation_presence(scanner).get(
+                scanner.id, (None, None)
+            )
             statuses[scanner.id] = scanner_status(
                 ScannerStatusInputs(
                     enabled=scanner.enabled,
@@ -1034,10 +1043,58 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     created_at=scanner.created_at,
                     last_swept_at=scanner.last_swept_at,
                     throttle_factor=self.get_sweep_throttle_factor(scanner),
+                    updated_at=scanner.updated_at,
+                    replay_off=self.context["get_team"]().session_recording_opt_in is False,
+                    has_recent_recordings=self._team_has_recent_recordings() if can_scan else None,
+                    quota_exhausted=self._org_quota_exhausted() if can_scan else False,
+                    observed_current_version=observed_current_version,
+                    ever_observed=ever_observed,
                 ),
                 datetime.now(UTC),
             )
         return statuses[scanner.id]
+
+    def _team_has_recent_recordings(self) -> bool | None:
+        if "_team_has_recent_recordings" not in self.context:
+            self.context["_team_has_recent_recordings"] = has_recent_recordings(self.context["get_team"]())
+        return self.context["_team_has_recent_recordings"]
+
+    def _org_quota_exhausted(self) -> bool:
+        if "_org_quota_exhausted" not in self.context:
+            self.context["_org_quota_exhausted"] = quota_state(self.context["get_team"]().organization_id).exhausted
+        return self.context["_org_quota_exhausted"]
+
+    def _page_observation_presence(self, scanner: ReplayScanner) -> dict[UUID, tuple[bool, bool]]:
+        """For scanners the no-matches check applies to: whether any observation exists since the current
+        version, and whether any exists at all. Shared across the list's children, so a page costs one query."""
+        presence = self.context.get("_scanner_observation_presence")
+        if presence is None:
+            now = datetime.now(UTC)
+            ids = [
+                s.id
+                for s in (self._page_scanners() or [scanner])
+                if s.enabled and s.sampling_rate > 0 and no_matches_possible(s.updated_at, s.last_swept_at, now)
+            ]
+            presence = {}
+            if ids:
+                observations = ReplayObservation.objects.filter(scanner_id=OuterRef("pk"))
+                rows = (
+                    ReplayScanner.all_origins.filter(team_id=scanner.team_id, id__in=ids)
+                    .annotate(
+                        # Null for a scanner not edited since this was recorded, which falls back to its creation,
+                        # so an older scanner that ever matched never reads as matching nothing.
+                        current=Exists(
+                            observations.filter(
+                                created_at__gte=Coalesce(OuterRef("version_changed_at"), OuterRef("created_at"))
+                            )
+                        ),
+                        ever=Exists(observations),
+                    )
+                    .values_list("id", "current", "ever")
+                )
+                presence = {scanner_id: (current, ever) for scanner_id, current, ever in rows}
+            self.context["_scanner_observation_presence"] = presence
+        return presence
 
     @extend_schema_field(serializers.ChoiceField(choices=ScannerStatus.choices))
     def get_status(self, scanner: ReplayScanner) -> str:
